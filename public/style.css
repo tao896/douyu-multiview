@@ -803,21 +803,15 @@ body.room-dragging { user-select: none; cursor: grabbing; }
 
 /* ---------- 网格 ---------- */
 .grid {
+  --grid-min-column: 420px;
   display: grid;
   gap: 12px;
   padding: 12px 16px 28px;
-  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+  grid-template-columns: repeat(var(--grid-columns, 1), minmax(0, 1fr));
   align-content: start;
 }
-.grid[data-cols="1"] { grid-template-columns: 1fr; }
-.grid[data-cols="2"] { grid-template-columns: repeat(2, 1fr); }
-.grid[data-cols="3"] { grid-template-columns: repeat(3, 1fr); }
-.grid[data-cols="4"] { grid-template-columns: repeat(4, 1fr); }
-.grid[data-cols="5"] { grid-template-columns: repeat(5, 1fr); }
 .grid[data-preset="hero"] { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
-.grid[data-preset="hero"] .tile:first-child { grid-row: span 2; }
 .grid[data-preset="dual"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.grid[data-preset="dual"] .tile:nth-child(n+3) { grid-column: span 1; }
 .grid[data-preset="free"] { grid-template-columns: var(--layout-ratios, repeat(2, minmax(0, 1fr))); }
 .layout-divider { position: absolute; top: 12px; bottom: 28px; width: 10px; margin-left: -5px; cursor: col-resize; z-index: 5; }
 .layout-divider::after { content: ''; position: absolute; left: 4px; top: 20%; height: 60%; width: 2px; background: var(--accent); opacity: .65; border-radius: 2px; }
@@ -844,6 +838,20 @@ body.room-dragging { user-select: none; cursor: grabbing; }
   .grid[data-layout="focus"] .tile:not(.focus-main) { grid-column: 1; grid-row: auto; }
   .grid[data-layout="focus"] .tile.focus-main { order: -1; }
 }
+
+.grid-slot {
+  display: grid;
+  place-items: center;
+  min-height: clamp(64px, 8vw, 150px);
+  min-width: 0;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r-lg);
+  color: var(--dim);
+  background: var(--surface);
+  font-size: 13px;
+  user-select: none;
+}
+.grid-slot.drop-target { color: var(--accent-2); background: var(--accent-soft); border-color: var(--accent); }
 
 /* ---------- 直播窗口 ---------- */
 .tile {

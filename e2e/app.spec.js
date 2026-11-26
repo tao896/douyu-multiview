@@ -23,7 +23,8 @@ window.mpegts = {
   },
 };`;
 
-async function mockApplication(page, { maliciousRate = false } = {}) {
+// 模拟播放器和房间接口，可指定未开播的房间。
+async function mockApplication(page, { maliciousRate = false, offlineRids = [] } = {}) {
   const counts = { resolve: 0, stream: 0, room: 0 };
   const rates = [
     { name: maliciousRate ? '<img src=x onerror=window.__rateXss=1>' : '原画', rate: 0, bit: 8000 },
@@ -42,13 +43,13 @@ async function mockApplication(page, { maliciousRate = false } = {}) {
       title: `测试直播间 ${rid}`,
       nickname: '测试主播',
       avatar: '',
-      live: true,
+      live: !offlineRids.includes(rid),
       loop: false,
     };
     let body;
     if (url.pathname === '/api/resolve') {
       counts.resolve++;
-      body = url.searchParams.get('infoOnly') === '1'
+      body = url.searchParams.get('infoOnly') === '1' || !info.live
         ? info
         : {
             ...info,
@@ -206,6 +207,7 @@ test('sound-enabled tile has a green border and only title text is linked', asyn
 });
 
 test('imports a backup as a new workspace', async ({ page }) => {
+  await page.setViewportSize({ width: 1500, height: 1000 });
   await mockApplication(page);
   await page.goto('/');
   const backup = {
@@ -217,7 +219,8 @@ test('imports a backup as a new workspace', async ({ page }) => {
       activeWorkspaceId: 'imported',
       workspaces: [{
         id: 'imported', name: '赛事', cols: '2', layoutMode: 'grid', ecoMode: false,
-        rooms: [{ rid: '200', title: '导入房间' }], openRids: [],
+        rooms: [{ rid: '200', title: '导入房间' }], openRids: ['200'],
+        gridSlots: [null, '200'],
       }],
     },
   };
@@ -232,6 +235,9 @@ test('imports a backup as a new workspace', async ({ page }) => {
   await expect(page.getByRole('combobox', { name: '当前观看方案' })).toHaveValue(/.+/);
   await expect(page.getByRole('option', { name: '赛事 导入' })).toBeAttached();
   await expect(page.getByRole('button', { name: /房间 200/ })).toBeVisible();
+  // 导入方案时保留首格空位，房间直接恢复到第二格。
+  await expect(page.locator('.tile[data-rid="200"]')).toHaveCSS('grid-area', '1 / 2 / span 1 / span 1');
+  await expect(page.locator('#grid [data-slot="0"]')).toHaveText('空位');
 });
 
 test('renders upstream quality names as text instead of HTML', async ({ page }) => {
@@ -595,6 +601,12 @@ test('hides the tile when reconnect finds the stream offline (-5) while room inf
   await page.evaluate(() => window.__mpegtsPlayers[0].emit('error', 'NetworkError', 'UnrecoverableEarlyEof'));
   await expect(tile).toBeHidden({ timeout: 8_000 });
   await expect(page.locator('#emptyTitle')).toHaveText('未开播窗口已隐藏');
+  // 隐藏后原处变成空格，仍空闲时恢复到原位。
+  const vacant = page.locator('#grid [data-slot="0"]');
+  await expect(vacant).toHaveText('空位');
+  await page.locator('#hideOfflineBtn').click();
+  await expect(tile).toHaveCSS('grid-area', '1 / 1 / span 1 / span 1');
+  await expect(vacant).toHaveCount(0);
 });
 
 test('H.265 toggle requests hevc streams, shows the codec and persists', async ({ page }) => {
@@ -788,6 +800,141 @@ test('dragging a tile onto another swaps only those two windows', async ({ page 
   await page.reload();
   await expect(tiles).toHaveCount(3);
   await expect.poll(order).toEqual([before[2], before[1], before[0]]);
+});
+
+// 植入旧版方案数据，覆盖首次落位以及保存后重新加载的两条路径。
+async function seedGridWorkspaces(page, { cols = '2', expanded = false } = {}) {
+  await page.addInitScript(({ cols, expanded }) => {
+    const key = 'douyu-multiview-v3';
+    if (localStorage.getItem(key)) return;
+    localStorage.setItem(key, JSON.stringify({
+      version: 3,
+      activeWorkspaceId: 'wall',
+      workspaces: [
+        {
+          id: 'wall', name: '直播墙', cols,
+          rooms: [{ rid: '901', expanded, muted: false, volume: 37, danmaku: false }, { rid: '902', muted: true, danmaku: true }],
+          openRids: ['901', '902'],
+        },
+        { id: 'other', name: '另一个方案', cols: '2', rooms: [{ rid: '903' }], openRids: ['903'] },
+      ],
+    }));
+  }, { cols, expanded });
+}
+
+test('hidden expanded windows free their grid cells and resume around visible windows', async ({ page }) => {
+  await page.setViewportSize({ width: 1500, height: 1050 });
+  await mockApplication(page, { offlineRids: ['901'] });
+  await seedGridWorkspaces(page, { cols: '3', expanded: true });
+  await page.goto('/');
+
+  const offline = page.locator('.tile[data-rid="901"]');
+  const online = page.locator('.tile[data-rid="902"]');
+  await expect(offline).toContainText('主播未开播');
+  await expect(offline).toHaveCSS('grid-area', '1 / 1 / span 2 / span 2');
+  await page.locator('#hideOfflineBtn').click();
+  await expect(offline).toBeHidden();
+
+  // 放大窗口隐藏后，原先跨占的格可拖入，多余的行收起。
+  const vacancy = page.locator('#grid [data-slot="1"]');
+  await expect(vacancy).toHaveText('空位');
+  await expect(page.locator('#grid .grid-slot')).toHaveCount(2);
+  await revealTileControls(online);
+  await online.locator('[data-drag-handle] .meta').dragTo(vacancy);
+  await expect(online).toHaveCSS('grid-area', '1 / 2 / span 1 / span 1');
+
+  // 还原后的放大窗口进入下一处可用位置，保留已移动窗口的格位。
+  await page.locator('#hideOfflineBtn').click();
+  await expect(offline).toHaveCSS('grid-area', '2 / 1 / span 2 / span 2');
+  await expect(online).toHaveCSS('grid-area', '1 / 2 / span 1 / span 1');
+});
+
+test('grid slots accept a drop into an exact empty cell and restore it across workspaces and reload', async ({ page }) => {
+  await page.setViewportSize({ width: 1500, height: 1050 });
+  await mockApplication(page);
+  await seedGridWorkspaces(page);
+  await page.goto('/');
+
+  const first = page.locator('.tile[data-rid="901"]');
+  const second = page.locator('.tile[data-rid="902"]');
+  const placeholders = page.locator('#grid .grid-slot');
+  const target = page.locator('#grid [data-slot="3"]');
+  await expect(placeholders).toHaveCount(2);
+  await expect(first).toHaveCSS('grid-area', '1 / 1 / span 1 / span 1');
+  await expect(second).toHaveCSS('grid-area', '1 / 2 / span 1 / span 1');
+  await expect.poll(() => page.evaluate(() => window.__mpegtsPlayers?.length)).toBe(2);
+
+  // 用真实鼠标落点验证窗口精确对齐目标格，且播放器实例仍然保留。
+  const targetBox = await target.boundingBox();
+  await revealTileControls(first);
+  await first.locator('[data-drag-handle] .meta').dragTo(target);
+  await expect(first).toHaveCSS('grid-area', '2 / 2 / span 1 / span 1');
+  await expect(second).toHaveCSS('grid-area', '1 / 2 / span 1 / span 1');
+  expect((await first.boundingBox()).x).toBeCloseTo(targetBox.x, 0);
+  expect((await first.boundingBox()).y).toBeCloseTo(targetBox.y, 0);
+  const sourceSlot = page.locator('#grid [data-slot="0"]');
+  await expect(sourceSlot).toHaveText('空位');
+  const sourceBox = await sourceSlot.boundingBox();
+  const adjacentBox = await second.boundingBox();
+  expect(sourceBox.width).toBeCloseTo(adjacentBox.width, 0);
+  expect(sourceBox.height).toBeCloseTo(adjacentBox.height, 0);
+  expect(await page.evaluate(() => window.__mpegtsPlayers.length)).toBe(2);
+
+  // 无效落点不改变窗口布局。
+  await revealTileControls(first);
+  await first.locator('[data-drag-handle] .meta').dragTo(page.locator('#addInput'));
+  await expect(first).toHaveCSS('grid-area', '2 / 2 / span 1 / span 1');
+  await expect(page.locator('#grid .drop-target')).toHaveCount(0);
+
+  // 切换方案和刷新页面后都从持久化格位恢复。
+  await page.locator('#workspaceSelect').selectOption('other');
+  await expect(page.locator('.tile[data-rid="903"]')).toBeVisible();
+  await page.locator('#workspaceSelect').selectOption('wall');
+  await expect(first).toHaveCSS('grid-area', '2 / 2 / span 1 / span 1');
+  await page.reload();
+  await expect(first).toHaveCSS('grid-area', '2 / 2 / span 1 / span 1');
+  await page.locator('#colsSelect').selectOption('3');
+  await expect(first).toHaveCSS('grid-area', '2 / 1 / span 1 / span 1');
+  await expect(second).toHaveCSS('grid-area', '1 / 2 / span 1 / span 1');
+});
+
+test('grid slots keep expansion and focus at the swapped positions while playback settings stay with rooms', async ({ page }) => {
+  await page.setViewportSize({ width: 1500, height: 1050 });
+  await mockApplication(page);
+  await seedGridWorkspaces(page, { cols: '3', expanded: true });
+  await page.goto('/');
+
+  const first = page.locator('.tile[data-rid="901"]');
+  const second = page.locator('.tile[data-rid="902"]');
+  await expect(first).toHaveCSS('grid-area', '1 / 1 / span 2 / span 2');
+  await expect(second).toHaveCSS('grid-area', '1 / 3 / span 1 / span 1');
+  // 对换后放大状态归格位，静音、音量和弹幕归房间。
+  await revealTileControls(first);
+  await first.locator('[data-drag-handle] .meta').dragTo(second.locator('.stage'));
+  await expect(first).toHaveCSS('grid-area', '1 / 3 / span 1 / span 1');
+  await expect(second).toHaveCSS('grid-area', '1 / 1 / span 2 / span 2');
+  await expect(first.locator('[data-act="mute"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(second.locator('[data-act="mute"]')).toHaveAttribute('aria-pressed', 'false');
+  await expect(first.locator('[data-act="danmaku"]')).toHaveAttribute('aria-pressed', 'false');
+  await expect(second.locator('[data-act="danmaku"]')).toHaveAttribute('aria-pressed', 'true');
+  expect(await first.locator('video').evaluate((video) => video.volume)).toBeCloseTo(0.37);
+
+  // 焦点布局不展示空格，窗口互换时新位置接替焦点。
+  await revealTileControls(second);
+  await second.locator('[data-act="focus"]').click();
+  await expect(second).toHaveClass(/focus-main/);
+  await expect(page.locator('#grid .grid-slot')).toHaveCount(0);
+  await revealTileControls(second);
+  await second.locator('[data-drag-handle] .meta').dragTo(first.locator('.stage'));
+  await expect(first).toHaveClass(/focus-main/);
+  await page.locator('#layoutModeBtn').click();
+  await expect(first).toHaveCSS('grid-area', '1 / 1 / span 2 / span 2');
+
+  // 目标列放不下放大的窗口时，仍可拖入并恢复普通尺寸。
+  await revealTileControls(first);
+  await first.locator('[data-drag-handle] .meta').dragTo(page.locator('#grid [data-slot="5"]'));
+  await expect(first).toHaveCSS('grid-area', '2 / 3 / span 1 / span 1');
+  await expect(page.locator('#grid [data-slot="0"]')).toHaveText('空位');
 });
 
 test('fullscreen covers the whole tile so both toolbars stay available', async ({ page }) => {

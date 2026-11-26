@@ -55,6 +55,15 @@ export function normalizeRoomState(state = {}) {
   return out;
 }
 
+// 保留有效房间的格位和中间空格，丢弃重复、已关闭和无效的房间号。
+function normalizeGridSlots(raw, openRids) {
+  if (!Array.isArray(raw)) return [];
+  const remaining = new Set(openRids);
+  const slots = Array.from(raw, (rid) => remaining.delete(String(rid)) ? String(rid) : null);
+  while (slots.at(-1) === null) slots.pop();
+  return slots;
+}
+
 export function normalizeWorkspace(raw = {}, index = 0) {
   const seen = new Set();
   const rooms = [];
@@ -98,6 +107,7 @@ export function normalizeWorkspace(raw = {}, index = 0) {
     autoQuality: !!raw.autoQuality,
     rooms,
     openRids,
+    gridSlots: normalizeGridSlots(raw.gridSlots, openRids),
     danmaku: normalizeDanmakuConfig(raw.danmaku),
     layoutPreset: ['auto', 'free', 'hero', 'dual'].includes(raw.layoutPreset) ? raw.layoutPreset : 'auto',
     layoutRatios: Array.isArray(raw.layoutRatios) ? raw.layoutRatios.map(Number).filter((x) => Number.isFinite(x) && x > 0).slice(0, 8) : [],

@@ -9,7 +9,8 @@ import { fetchJson, isAbortError } from './net.js';
 import { RoomStatusScheduler } from './room-scheduler.js';
 import { installRoomDrag } from './room-drag.js';
 import { createRoomSidebar } from './room-sidebar.js';
-import { makeTileDraggable } from './tile-drag.js';
+import { installTileDrag } from './tile-drag.js';
+import { arrangeGridSlots, fitsGridSlot, gridGeometry, renderGridSlots } from './grid-slots.js';
 import { diagnosticSummary } from './diagnostics.js';
 import { installDiagnosticsPanel } from './diagnostics-panel.js';
 import { installBackupUi } from './backup-ui.js';
@@ -55,6 +56,10 @@ function setToolbarButtonLabel(buttonOrId, label, tooltip = label) {
 // rooms 是当前方案中持久化的房间；tiles 只是当前打开的播放窗口。
 const rooms = [];
 const tiles = [];
+let gridSlots = [];
+let slotLayout;
+let restoringWorkspace = false;
+let applyingTileDrop = false;
 let aggregateTile = null;
 const tileRooms = new Map();
 let activeSidebarRoom = null;
@@ -115,6 +120,7 @@ function snapshotActiveWorkspace() {
   const current = activeWorkspace();
   current.rooms = rooms.map((room) => normalizeRoomState(room.s)).filter(Boolean);
   current.openRids = tiles.map((tile) => String(tile.s.rid));
+  current.gridSlots = [...gridSlots];
   current.cols = grid.dataset.cols || 'auto';
   current.sidebarCollapsedDesktop = workspaceEl.classList.contains('sidebar-collapsed');
   current.sidebarHiddenDesktop = workspaceEl.classList.contains('sidebar-hidden');
@@ -404,12 +410,12 @@ function syncEmpty() {
     $('emptyHint').innerHTML =
       '在上方粘贴斗鱼直播间地址或直接输入房间号；也可以一次粘贴多个房间。';
     $('emptyDetail').textContent =
-      '可添加多个房间同屏观看，每个窗口的音量和弹幕独立控制；拖动窗口标题栏可调整顺序。';
+      '可添加多个房间同屏观看，每个窗口的音量和弹幕独立控制。拖动标题栏可移动或互换窗口。';
   }
   syncGlobalControls();
 }
 
-// 隐藏只影响布局：保留窗口、排序和状态监听，开播后可以原位恢复。
+// 隐藏窗口释放格位，仍保留窗口和开播状态监听。
 function syncWindowVisibility() {
   let changed = false;
   for (const tile of tiles) {
@@ -589,7 +595,11 @@ function syncRoomFromTile(tile) {
   const room = tileRooms.get(tile);
   if (!room) return;
   const previousLive = room.live;
+  const expansionChanged = !!room.s.expanded !== !!tile.s.expanded;
   copyTileSettingsToRoom(tile, room);
+  // 互换尺寸时先写回两个房间，再用完整状态计算与保存网格。
+  if (expansionChanged && applyingTileDrop) return;
+  if (expansionChanged) syncGridSlots();
   if (tile.live !== null) room.live = tile.live;
   handleRoomLiveTransition(room, previousLive, room.live);
   syncSidebarRoom(room);
@@ -658,8 +668,9 @@ function openRoom(room, { persist = true } = {}) {
   tile.setGiftNameFilter(giftNameFilter);
   tile.setGiftValueFilter(giftValueFilter);
   copyTileSettingsToRoom(tile, room);
+  tile.el.hidden = hideOfflineWindows && room.live === false;
   grid.appendChild(tile.el);
-  makeDraggable(tile);
+  bindTileDrag(tile);
   scheduler?.markChecked(room);
   applyLayout();
   syncBatchRates();
@@ -843,6 +854,7 @@ function clearRuntime() {
 }
 
 function loadWorkspaceRuntime(current) {
+  restoringWorkspace = true;
   giftNameFilter = current.giftNameFilter || '';
   giftValueFilter = current.giftValueFilter ?? null;
   grid.dataset.cols = current.cols;
@@ -853,6 +865,7 @@ function loadWorkspaceRuntime(current) {
   $('layoutPresetSelect').value = current.layoutPreset || 'auto';
   grid.dataset.preset = current.layoutPreset || 'auto';
   grid.dataset.ratios = (current.layoutRatios || []).join(',');
+  syncLayoutRatios();
   $('danmakuSpeedSelect').value = String(current.danmakuSpeed || 1);
   ecoMode = !!current.ecoMode;
   latencyChase = !!current.latencyChase;
@@ -876,6 +889,10 @@ function loadWorkspaceRuntime(current) {
     const room = findRoom(rid);
     if (room) openRoom(room, { persist: false });
   }
+  // 等全部窗口就绪后再恢复格位，避免先打开的房间占用其余房间的位置。
+  gridSlots = [...current.gridSlots];
+  slotLayout = undefined;
+  restoringWorkspace = false;
   applyLayout(current.focusedRid);
   const chatTile = tiles.find((tile) => tile.el.classList.contains('focus-main')) ||
     tiles.find((tile) => !tile.el.hidden) || tiles[0];
@@ -1175,7 +1192,34 @@ scheduler = new RoomStatusScheduler({
 scheduler.start();
 
 // —— 布局与低负载模式 ——
+// 更新自由预设的列宽比例，布局计算与样式使用同一组配置。
+function syncLayoutRatios() {
+  const ratios = grid.dataset.ratios.split(',').filter(Boolean);
+  if (ratios.length) grid.style.setProperty('--layout-ratios', ratios.map((ratio) => `minmax(0, ${ratio}fr)`).join(' '));
+  else grid.style.removeProperty('--layout-ratios');
+}
+
+// 按格位同步窗口顺序、尺寸和可用落点。
+function syncGridSlots() {
+  if (restoringWorkspace) return;
+  const visible = tiles.filter((tile) => !tile.el.hidden);
+  const hiddenRids = new Set(tiles.filter((tile) => tile.el.hidden).map((tile) => String(tile.s.rid)));
+  slotLayout = arrangeGridSlots(visible, gridSlots, gridGeometry(grid), slotLayout?.positions);
+
+  // 单独保存隐藏窗口的原位提示，可见窗口占用后即释放该提示。
+  const preferred = [...slotLayout.slots];
+  gridSlots.forEach((rid, index) => {
+    if (hiddenRids.has(rid) && !slotLayout.occupied.has(index)) preferred[index] = rid;
+  });
+  gridSlots = Array.from(preferred, (rid) => rid ?? null);
+  const order = new Map(gridSlots.map((rid, index) => [rid, index]));
+  tiles.sort((left, right) => (order.get(String(left.s.rid)) ?? Infinity) - (order.get(String(right.s.rid)) ?? Infinity));
+  renderGridSlots(grid, tiles, slotLayout);
+}
+
+// 应用网格或焦点布局，并刷新焦点相关的工具栏状态。
 function applyLayout(preferredRid = preferredFocusRid) {
+  syncGridSlots();
   const focusMode = grid.dataset.layout === 'focus';
   const visible = tiles.filter((tile) => !tile.el.hidden);
   // 焦点暂时隐藏时借用可见窗口，恢复后仍回到用户选择的房间。
@@ -1382,7 +1426,15 @@ $('autoQualityBtn').addEventListener('click', () => {
 });
 
 // 窗口尺寸、全屏变化都会改变目标档位
-new ResizeObserver(() => autoQualityController.refresh()).observe(grid);
+let previousGridWidth;
+new ResizeObserver(([entry]) => {
+  // 只在可用宽度变化时重算列和格位，避免因占位行增减反复布局。
+  if (entry.contentRect.width !== previousGridWidth) {
+    previousGridWidth = entry.contentRect.width;
+    syncGridSlots();
+  }
+  autoQualityController.refresh();
+}).observe(grid);
 document.addEventListener('fullscreenchange', () => autoQualityController.refresh());
 
 // —— 批量清晰度 ——
@@ -1474,29 +1526,37 @@ const diagnosticsPanel = installDiagnosticsPanel({
   },
 });
 
-// —— 播放窗口拖动排序（见 tile-drag.js）——
-function makeDraggable(tile) {
-  makeTileDraggable(tile, {
-    grid,
-    onReorder: (order) => {
-      tiles.sort((a, b) => order.indexOf(String(a.s.rid)) - order.indexOf(String(b.s.rid)));
-      syncChatRooms();
-      tiles.forEach((item) => item.resume());
-      save();
-    },
-    // 放大和焦点画面跟着位置走：互换后由换到该位置的直播间接替
-    onSwap: (a, b) => {
-      if (!!a.s.expanded !== !!b.s.expanded) {
-        const aExpanded = !!a.s.expanded;
-        a.setExpanded(!!b.s.expanded);
-        b.setExpanded(aExpanded);
-      }
-      if (grid.dataset.layout !== 'focus') return;
-      if (a.el.classList.contains('focus-main')) applyLayout(b.s.rid);
-      else if (b.el.classList.contains('focus-main')) applyLayout(a.s.rid);
-    },
-  });
-}
+// 提交移动或互换，播放状态继续由各自的窗口持有。
+const bindTileDrag = installTileDrag(grid, (tile, target) => {
+  if (!tiles.includes(tile) || tile.el.hidden) return;
+  const other = target.dataset.rid ? findTileByRid(target.dataset.rid) : null;
+  const rid = String(tile.s.rid);
+  const source = slotLayout.positions.get(rid);
+  const destination = other ? slotLayout.positions.get(String(other.s.rid)) : Number(target.dataset.slot);
+  if (source === undefined || !Number.isInteger(destination) || source === destination) return;
+  if (!other && !fitsGridSlot(destination, false, slotLayout)) return;
+
+  // 空格优先保留放大尺寸；窗口互换时尺寸和焦点归原位置。
+  applyingTileDrop = true;
+  let focusRid = preferredFocusRid;
+  if (other) {
+    if (!!tile.s.expanded !== !!other.s.expanded) {
+      const sourceExpanded = !!tile.s.expanded;
+      tile.setExpanded(!!other.s.expanded);
+      other.setExpanded(sourceExpanded);
+    }
+    if (tile.el.classList.contains('focus-main')) focusRid = other.s.rid;
+    else if (other.el.classList.contains('focus-main')) focusRid = tile.s.rid;
+  } else if (tile.s.expanded && !fitsGridSlot(destination, true, slotLayout, source)) {
+    tile.setExpanded(false);
+  }
+  gridSlots[source] = other ? String(other.s.rid) : null;
+  gridSlots[destination] = rid;
+  applyingTileDrop = false;
+  applyLayout(focusRid);
+  syncChatRooms();
+  save({ immediate: true });
+});
 
 // —— 全局控制 ——
 function syncGlobalControls() {
@@ -1540,12 +1600,12 @@ function reloadAll() {
 
 $('colsSelect').addEventListener('change', (event) => {
   grid.dataset.cols = event.target.value;
+  syncGridSlots();
   save();
 });
 $('layoutPresetSelect').addEventListener('change', (event) => {
   grid.dataset.preset = event.target.value;
-  if (event.target.value === 'free' && !grid.dataset.ratios) grid.dataset.ratios = '1fr,1fr';
-  grid.style.setProperty('--layout-ratios', (grid.dataset.ratios || '').split(',').map((x) => `${Number(x) || 1}fr`).join(' '));
+  syncGridSlots();
   save({ immediate: true });
 });
 $('danmakuSpeedSelect').addEventListener('change', (event) => {
