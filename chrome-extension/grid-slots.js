@@ -49,7 +49,7 @@ export function fitsGridSlot(index, expanded, layout, from = -1) {
 }
 
 // 先保留可用的原格位，再把新开或发生冲突的窗口填入空格。
-export function arrangeGridSlots(tiles, preferred, geometry, previousPositions) {
+export function arrangeGridSlots(tiles, preferred, geometry, previousPositions, { appendUnplaced = false } = {}) {
   const positions = new Map();
   const layout = { ...geometry, positions, occupied: new Map(), slots: [] };
   const byRid = new Map(tiles.map((tile) => [String(tile.s.rid), tile]));
@@ -75,7 +75,7 @@ export function arrangeGridSlots(tiles, preferred, geometry, previousPositions) 
   let first = 0;
   for (const tile of tiles) {
     if (positions.has(String(tile.s.rid))) continue;
-    let index = first;
+    let index = appendUnplaced ? layout.slots.length : first;
     while (!fitsGridSlot(index, tile.s.expanded, layout)) index++;
     place(tile, index);
     while (layout.occupied.has(first)) first++;

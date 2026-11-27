@@ -618,7 +618,7 @@ function openRoom(room, { persist = true } = {}) {
   }
 
   let tile;
-  tile = new Tile(room.s, {
+  tile = new Tile({ ...room.s, expanded: restoringWorkspace && room.s.expanded }, {
     onChange: () => syncRoomFromTile(tile),
     onRemove: closeTile,
     onInfo: () => syncRoomFromTile(tile),
@@ -1204,7 +1204,9 @@ function syncGridSlots() {
   if (restoringWorkspace) return;
   const visible = tiles.filter((tile) => !tile.el.hidden);
   const hiddenRids = new Set(tiles.filter((tile) => tile.el.hidden).map((tile) => String(tile.s.rid)));
-  slotLayout = arrangeGridSlots(visible, gridSlots, gridGeometry(grid), slotLayout?.positions);
+  slotLayout = arrangeGridSlots(visible, gridSlots, gridGeometry(grid), slotLayout?.positions, {
+    appendUnplaced: grid.dataset.layout === 'focus',
+  });
 
   // 单独保存隐藏窗口的原位提示，可见窗口占用后即释放该提示。
   const preferred = [...slotLayout.slots];

@@ -803,8 +803,8 @@ test('dragging a tile onto another swaps only those two windows', async ({ page 
 });
 
 // 植入旧版方案数据，覆盖首次落位以及保存后重新加载的两条路径。
-async function seedGridWorkspaces(page, { cols = '2', expanded = false } = {}) {
-  await page.addInitScript(({ cols, expanded }) => {
+async function seedGridWorkspaces(page, { cols = '2', expanded = false, gridSlots } = {}) {
+  await page.addInitScript(({ cols, expanded, gridSlots }) => {
     const key = 'douyu-multiview-v3';
     if (localStorage.getItem(key)) return;
     localStorage.setItem(key, JSON.stringify({
@@ -815,12 +815,79 @@ async function seedGridWorkspaces(page, { cols = '2', expanded = false } = {}) {
           id: 'wall', name: '直播墙', cols,
           rooms: [{ rid: '901', expanded, muted: false, volume: 37, danmaku: false }, { rid: '902', muted: true, danmaku: true }],
           openRids: ['901', '902'],
+          gridSlots,
         },
         { id: 'other', name: '另一个方案', cols: '2', rooms: [{ rid: '903' }], openRids: ['903'] },
       ],
     }));
-  }, { cols, expanded });
+  }, { cols, expanded, gridSlots });
 }
+
+test('reopening a closed room fills the first empty cell', async ({ page }) => {
+  await page.setViewportSize({ width: 1500, height: 1050 });
+  await mockApplication(page);
+  await seedGridWorkspaces(page, { cols: '3', expanded: true, gridSlots: [null, '902', null, '901'] });
+  await page.goto('/');
+
+  const reopened = page.locator('.tile[data-rid="901"]');
+  const other = page.locator('.tile[data-rid="902"]');
+  await expect(reopened).toHaveCSS('grid-area', '2 / 1 / span 2 / span 2');
+  await revealTileControls(reopened);
+  await reopened.getByRole('button', { name: '关闭窗口' }).click();
+  await expect(reopened).toHaveCount(0);
+  await expect(page.locator('#grid [data-slot="0"]')).toBeVisible();
+
+  await page.locator('#roomList [data-rid="901"] [data-side-open]').click();
+  await expect(reopened).toHaveCSS('grid-area', '1 / 1 / span 1 / span 1');
+  await expect(other).toHaveCSS('grid-area', '1 / 2 / span 1 / span 1');
+});
+
+test('focus layout appends new rooms after existing windows despite empty grid cells', async ({ page }) => {
+  await page.setViewportSize({ width: 1500, height: 1050 });
+  await mockApplication(page);
+  await seedGridWorkspaces(page, { cols: '3', expanded: true, gridSlots: [null, '902', null, '901'] });
+  await page.goto('/');
+
+  const tiles = page.locator('#grid .tile');
+  const order = () => tiles.evaluateAll((nodes) => nodes.map((node) => node.dataset.rid));
+  await expect(page.locator('#grid [data-slot="0"]')).toBeVisible();
+  await page.locator('#layoutModeBtn').click();
+  await expect(page.locator('#grid .focus-main')).toHaveAttribute('data-rid', '902');
+  await page.getByRole('textbox', { name: '添加直播间' }).fill('904');
+  await page.getByRole('button', { name: '添加' }).click();
+  await expect.poll(order).toEqual(['902', '901', '904']);
+
+  await page.reload();
+  await expect(page.locator('#grid .focus-main')).toHaveAttribute('data-rid', '902');
+  await expect.poll(order).toEqual(['902', '901', '904']);
+});
+
+test('grid tiles stay flush with their video when a spanning window stretches the row', async ({ page }) => {
+  await page.setViewportSize({ width: 1500, height: 1050 });
+  await mockApplication(page);
+  await seedGridWorkspaces(page, { cols: '4', expanded: true, gridSlots: ['901', null, '902'] });
+  await page.goto('/');
+
+  const expanded = page.locator('.tile[data-rid="901"]');
+  const regular = page.locator('.tile[data-rid="902"]');
+  const vacancy = page.locator('#grid [data-slot="3"]');
+  await expect(expanded).toHaveCSS('grid-area', '1 / 1 / span 2 / span 2');
+  await expect(regular).toHaveCSS('grid-area', '1 / 3 / span 1 / span 1');
+  await expect(vacancy).toBeVisible();
+
+  for (const tile of [expanded, regular]) {
+    const playback = await tile.evaluate((node) => {
+      const video = node.querySelector('video').getBoundingClientRect();
+      return { gap: node.clientHeight - video.height, ratio: video.width / video.height };
+    });
+    expect(Math.abs(playback.gap)).toBeLessThanOrEqual(1);
+    expect(playback.ratio).toBeCloseTo(16 / 9, 2);
+  }
+  const vacancyBox = await vacancy.boundingBox();
+  const regularBox = await regular.boundingBox();
+  expect(regularBox.y).toBeCloseTo(vacancyBox.y, 0);
+  expect(vacancyBox.height).toBeGreaterThan(regularBox.height + 10);
+});
 
 test('hidden expanded windows free their grid cells and resume around visible windows', async ({ page }) => {
   await page.setViewportSize({ width: 1500, height: 1050 });
