@@ -163,7 +163,7 @@ export class ChatPanel {
   }
 
   push(rid, chat) {
-    if (!this.visible || String(rid) !== this.rid) return;
+    if (String(rid) !== this.rid) return;
     this.queue.push(chat);
     if (this.queue.length > MAX_MESSAGES) this.queue.splice(0, this.queue.length - MAX_MESSAGES);
     this.scheduleFlush();
@@ -171,7 +171,7 @@ export class ChatPanel {
 
   // 悬浮时按小窗的帧调度：主页面切到后台后小窗仍要继续刷新
   scheduleFlush() {
-    if (this.flushRaf) return;
+    if (!this.visible || this.flushRaf || !this.queue.length) return;
     this.flushWin = this.pipWindow || window;
     this.flushRaf = this.flushWin.requestAnimationFrame(() => this.flush());
   }
@@ -232,9 +232,10 @@ export class ChatPanel {
   setVisible(visible) {
     this.visible = !!visible;
     this.ranks.setVisible(this.visible);
-    if (this.visible) this.refreshAuth();
-    else {
-      this.queue = [];
+    if (this.visible) {
+      this.scheduleFlush();
+      this.refreshAuth();
+    } else {
       this.cancelFlush();
     }
   }
