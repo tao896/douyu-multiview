@@ -860,6 +860,13 @@ test('focus layout appends new rooms after existing windows despite empty grid c
   await page.reload();
   await expect(page.locator('#grid .focus-main')).toHaveAttribute('data-rid', '902');
   await expect.poll(order).toEqual(['902', '901', '904']);
+  await tiles.last().locator('[data-act="focus"]').press('Enter');
+  await page.locator('#layoutModeBtn').click();
+  await expect(tiles.first()).toHaveCSS('grid-area', '1 / 1 / span 1 / span 1');
+  await expect.poll(order).toEqual(['902', '901', '904']);
+  await page.reload();
+  await page.locator('#layoutModeBtn').click();
+  await expect(page.locator('#grid .focus-main')).toHaveAttribute('data-rid', '904');
 });
 
 test('grid tiles stay flush with their video when a spanning window stretches the row', async ({ page }) => {

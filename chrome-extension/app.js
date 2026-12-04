@@ -133,7 +133,7 @@ function snapshotActiveWorkspace() {
   current.layoutMode = grid.dataset.layout === 'focus' ? 'focus' : 'grid';
   current.layoutPreset = $('layoutPresetSelect').value;
   current.layoutRatios = (grid.dataset.ratios || '').split(',').map(Number).filter((value) => Number.isFinite(value) && value > 0);
-  current.focusedRid = current.layoutMode === 'focus' ? preferredFocusRid : '';
+  current.focusedRid = preferredFocusRid;
   current.danmakuSpeed = Number($('danmakuSpeedSelect').value) || 1;
   current.ecoMode = ecoMode;
   current.latencyChase = latencyChase;
@@ -727,10 +727,9 @@ function closeTile(tile, { persist = true, checkStatus = true } = {}) {
   if (room) syncSidebarRoom(room);
   if (wasFocused) {
     // 关闭焦点窗口就是退出焦点布局，不能把焦点悄悄继承给另一个窗口。
-    grid.dataset.layout = 'grid';
-    applyLayout('');
+    enterGridLayout('');
   } else {
-    ensureFocusedTile();
+    applyLayout(String(tile.s.rid) === preferredFocusRid ? '' : preferredFocusRid);
   }
   syncBatchRates();
   syncEmpty();
@@ -1225,7 +1224,7 @@ function applyLayout(preferredRid = preferredFocusRid) {
   const focusMode = grid.dataset.layout === 'focus';
   const visible = tiles.filter((tile) => !tile.el.hidden);
   // 焦点暂时隐藏时借用可见窗口，恢复后仍回到用户选择的房间。
-  preferredFocusRid = focusMode ? String(preferredRid || visible[0]?.s.rid || '') : '';
+  preferredFocusRid = String(preferredRid || (focusMode && visible[0]?.s.rid) || '');
   const focused = focusMode
     ? visible.find((tile) => String(tile.s.rid) === preferredFocusRid) || visible[0]
     : null;
@@ -1260,8 +1259,7 @@ function installLayoutDivider() {
 function setFocusedTile(tile) {
   if (!tiles.includes(tile)) return;
   if (grid.dataset.layout === 'focus' && tile.el.classList.contains('focus-main')) {
-    grid.dataset.layout = 'grid';
-    applyLayout('');
+    enterGridLayout();
     save({ immediate: true });
     return;
   }
@@ -1270,14 +1268,18 @@ function setFocusedTile(tile) {
   save({ immediate: true });
 }
 
-function ensureFocusedTile() {
-  if (grid.dataset.layout !== 'focus') return applyLayout('');
-  applyLayout();
+function enterGridLayout(preferredRid = preferredFocusRid) {
+  grid.dataset.layout = 'grid';
+  gridSlots = [];
+  applyLayout(preferredRid);
 }
 
 $('layoutModeBtn').addEventListener('click', () => {
-  grid.dataset.layout = grid.dataset.layout === 'focus' ? 'grid' : 'focus';
-  applyLayout();
+  if (grid.dataset.layout === 'focus') enterGridLayout();
+  else {
+    grid.dataset.layout = 'focus';
+    applyLayout();
+  }
   save({ immediate: true });
 });
 
