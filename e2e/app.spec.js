@@ -298,9 +298,12 @@ test('focus close exits focus mode, danmaku speed persists and sidebar can be fu
   await page.getByRole('button', { name: '打开所选' }).click();
   await page.getByRole('button', { name: '完成' }).click();
 
-  const firstTile = page.locator('article.tile').first();
+  const chatRoom = page.locator('#chatRoomSelect');
+  const targetRid = (await chatRoom.inputValue()) === '100' ? '200' : '100';
+  const firstTile = page.locator(`article.tile[data-rid="${targetRid}"]`);
   await revealTileControls(firstTile);
   await firstTile.getByRole('button', { name: '设为焦点画面' }).click();
+  await expect(chatRoom).toHaveValue(targetRid);
   await revealTileControls(firstTile);
   await firstTile.getByRole('button', { name: '关闭窗口' }).click();
   await expect(page.locator('#grid')).toHaveAttribute('data-layout', 'grid');

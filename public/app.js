@@ -1265,6 +1265,8 @@ function setFocusedTile(tile) {
   }
   grid.dataset.layout = 'focus';
   applyLayout(tile.s.rid);
+  chatPanel.setPreferredRid(tile.s.rid);
+  syncChatRooms();
   save({ immediate: true });
 }
 
